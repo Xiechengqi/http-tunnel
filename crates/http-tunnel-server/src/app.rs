@@ -39,7 +39,7 @@ pub async fn serve(config_path: String, config: ServerConfig) -> anyhow::Result<
     routes::spawn_auto_upgrade_job(state.clone());
 
     let app = Router::new()
-        .merge(routes::router(&config))
+        .merge(routes::router(&config, state.clone()))
         .layer(DefaultBodyLimit::max(1024 * 1024))
         .layer(middleware::from_fn(add_security_headers))
         .layer(TraceLayer::new_for_http())
@@ -60,6 +60,14 @@ pub async fn serve(config_path: String, config: ServerConfig) -> anyhow::Result<
 async fn add_security_headers(req: Request<Body>, next: Next) -> Response {
     let path = req.uri().path().to_string();
     let mut response = next.run(req).await;
+    // These policies fit the server's own pages. Tunneled apps choose their own.
+    if response
+        .extensions()
+        .get::<routes::TunnelResponse>()
+        .is_some()
+    {
+        return response;
+    }
     let headers = response.headers_mut();
     headers.insert(
         "x-content-type-options",

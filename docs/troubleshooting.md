@@ -2,7 +2,7 @@
 
 Common public tunnel responses:
 
-- `404 tunnel_not_found`: host is not under the configured domain, or the subdomain does not exist.
+- `404 tunnel_not_found`: host is not under the configured domain, or the subdomain does not exist. Without a domain, tunnels are only served at `/t/<name>/`.
 - `403 tunnel_disabled`: the tunnel was disabled from admin.
 - `503 tunnel_offline`: the tunnel exists but no client is connected.
 - `502 local_target_failed`: the client is connected but the local target failed or refused WebSocket upgrade.

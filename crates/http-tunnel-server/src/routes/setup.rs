@@ -18,13 +18,15 @@ pub struct SetupStatus {
     pub has_public_scheme: bool,
     pub has_database_url: bool,
     pub database_url: String,
+    pub addr: String,
 }
 
 #[derive(Debug, Deserialize)]
 pub struct SetupInitRequest {
     pub admin_password: String,
     pub confirm_password: Option<String>,
-    pub domain: String,
+    /// Blank or omitted runs on a bare `ip:port` with path routed tunnels.
+    pub domain: Option<String>,
     pub public_scheme: String,
     pub addr: Option<String>,
     pub database_url: Option<String>,
@@ -69,17 +71,21 @@ pub async fn init(
             ));
         }
     }
-    if req.domain.trim().is_empty() || req.public_scheme.trim().is_empty() {
+    if req.public_scheme.trim().is_empty() {
         return Err(AppError::new(
             StatusCode::BAD_REQUEST,
             "missing_required_field",
-            "domain and public scheme are required",
+            "public scheme is required",
         ));
     }
 
     let old_database_url = cfg.database_url.clone();
     let mut new_cfg = cfg.clone();
-    new_cfg.domain = Some(req.domain.trim().to_ascii_lowercase());
+    new_cfg.domain = req
+        .domain
+        .as_deref()
+        .map(|domain| domain.trim().to_ascii_lowercase())
+        .filter(|domain| !domain.is_empty());
     new_cfg.public_scheme = req.public_scheme.trim().to_ascii_lowercase();
     if let Some(addr) = req.addr.as_deref().filter(|s| !s.trim().is_empty()) {
         new_cfg.addr = addr
@@ -116,9 +122,10 @@ fn setup_status(cfg: &ServerConfig) -> SetupStatus {
     SetupStatus {
         setup_required: cfg.setup_required(),
         has_admin_password: cfg.admin_password_hash.is_some(),
-        has_domain: cfg.domain.as_deref().is_some_and(|s| !s.is_empty()),
+        has_domain: cfg.root_domain().is_some(),
         has_public_scheme: !cfg.public_scheme.is_empty(),
         has_database_url: !cfg.database_url.is_empty(),
         database_url: cfg.database_url.clone(),
+        addr: cfg.addr.to_string(),
     }
 }

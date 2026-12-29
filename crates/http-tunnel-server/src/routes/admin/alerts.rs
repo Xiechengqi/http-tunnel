@@ -23,11 +23,30 @@ pub async fn alerts(
 
 pub(crate) async fn build_alerts(state: &AppState) -> Result<Vec<AdminAlert>> {
     let mut alerts = Vec::new();
+    push_shared_origin(state, &mut alerts).await;
     push_connected_without_runtime(state, &mut alerts).await?;
     push_status_counts(state, &mut alerts).await?;
     push_recent_error_counts(state, &mut alerts).await?;
     push_stale_runtime_sessions(state, &mut alerts).await;
     Ok(alerts)
+}
+
+/// Path routed tunnels run on the admin console's origin, so scripts from any
+/// tunnel can act as a logged-in admin. Open tunnel creation makes that public.
+async fn push_shared_origin(state: &AppState, alerts: &mut Vec<AdminAlert>) {
+    let cfg = state.config.read().await;
+    if cfg.root_domain().is_none() && cfg.public_tunnel_create_enabled {
+        alerts.push(AdminAlert {
+            severity: "warning",
+            code: "path_mode_open_tunnel_creation",
+            message: "tunnels share the admin console's origin because no domain is configured, \
+                      and anyone can create one; disable public_tunnel_create_enabled and use a \
+                      creation token"
+                .to_string(),
+            tunnel_id: None,
+            count: None,
+        });
+    }
 }
 
 async fn push_connected_without_runtime(

@@ -51,7 +51,7 @@ Per-tunnel access controls are enforced before a request is forwarded to a clien
 
 Inspector is disabled by default. When enabled on a tunnel, it stores bounded request/response previews in `request_inspections` and redacts sensitive headers such as `Authorization`, `Cookie`, `Set-Cookie`, `X-API-Key`, and `X-HTTP-Tunnel-Access-Token`. Replay is only allowed for inspected HTTP requests whose request body preview was not truncated.
 
-Security headers:
+The server sets these security headers on its own pages, API responses, and error responses:
 
 - `X-Content-Type-Options: nosniff`
 - `X-Frame-Options: DENY`
@@ -60,6 +60,8 @@ Security headers:
 - `Cross-Origin-Opener-Policy: same-origin`
 - conservative Content Security Policy
 
+Responses from tunneled apps are passed through without them, so each app controls its own CSP, framing, and permissions policies. An app that needs such protection must set the headers itself. The one exception is path routing without a domain: a `Referrer-Policy` that hides the path from the same origin is relaxed for same-origin requests only, because root-absolute links depend on it.
+
 Admin and admin API responses include `Cache-Control: no-store, max-age=0`.
 
 When `public_scheme = "https"`, admin cookies are marked `Secure`.
@@ -67,3 +69,15 @@ When `public_scheme = "https"`, admin cookies are marked `Secure`.
 Tunnel sessions use application protocol heartbeat. Non-responsive sessions are disconnected after `stale_session_seconds`, limiting stale connected state after network interruption or process death.
 
 Tunnel sessions are not registered for proxy traffic until a valid protocol `HELLO` is accepted. Duplicate connections default to replacing the old active session and canceling its pending streams. Set `session_pool_policy = "single_reject"` to refuse a second simultaneous client, `session_pool_policy = "round_robin"` to allow multiple active clients for the same tunnel and distribute requests across them, or `session_pool_policy = "least_loaded"` to prefer the active session with the fewest in-flight streams. The legacy `duplicate_session_policy = "reject"` remains supported.
+
+## Path routed tunnels
+
+When `domain` is empty, tunnels are served at `/t/<name>/` on the same origin as the admin console. Browsers do not isolate them from each other: a script on any tunneled page can call the admin API with the session of an admin who opens that page. The server never forwards its own admin cookies to tunnel clients, but that does not prevent this.
+
+On such a server:
+
+- Disable `public_tunnel_create_enabled` and give trusted clients a creation token. The admin alerts report `path_mode_open_tunnel_creation` while creation is open.
+- Do not open untrusted tunnels in the browser profile that is logged in to the admin console.
+- Prefer a domain with wildcard DNS when tunnels are created by people you do not trust. Each tunnel then has its own origin.
+
+Plain `http` also sends the admin password and session cookie unencrypted.

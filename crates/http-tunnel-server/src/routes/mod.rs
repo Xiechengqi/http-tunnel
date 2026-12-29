@@ -1,5 +1,6 @@
 use crate::state::AppState;
 use axum::{
+    middleware,
     routing::{any, get, post},
     Router,
 };
@@ -14,12 +15,13 @@ mod setup;
 mod tunnels;
 
 pub(crate) use admin::{spawn_auto_upgrade_job, startup_binary_sha256};
+pub(crate) use proxy::TunnelResponse;
 
 pub(crate) fn github_proxy_route_prefix(config: &ServerConfig) -> String {
     github_proxy::route_prefix(config)
 }
 
-pub fn router(config: &ServerConfig) -> Router<AppState> {
+pub fn router(config: &ServerConfig, state: AppState) -> Router<AppState> {
     let github_proxy_prefix = github_proxy::route_prefix(config);
     Router::new()
         .route("/", get(proxy::root))
@@ -152,5 +154,10 @@ pub fn router(config: &ServerConfig) -> Router<AppState> {
             get(tunnels::get_tunnel).delete(tunnels::delete_tunnel),
         )
         .route("/api/v1/tunnels/:id/connect", get(tunnels::connect_ws))
+        // Only wraps the routes above; everything else already reaches the fallback.
+        .route_layer(middleware::from_fn_with_state(
+            state,
+            proxy::tunnel_host_first,
+        ))
         .fallback(proxy::fallback)
 }

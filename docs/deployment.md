@@ -14,7 +14,30 @@ Without `--config`, the server uses `$HOME/.http-tunnel/server.toml`, `sqlite://
 
 The public dashboard source map is a country-level heat map. Cloudflare proxy deployments use trusted `CF-Connecting-IP` headers for client IP detection. Country data comes only from the client report sent at registration and refreshed while connected; the server does not read proxy country headers or resolve countries locally from IP addresses.
 
-The server owns setup, admin, public API, tunnel WebSocket, and subdomain proxy traffic on one HTTP listener.
+The server owns setup, admin, public API, tunnel WebSocket, and subdomain proxy traffic on one HTTP listener. A request whose host is an existing tunnel always goes to that tunnel, including paths such as `/admin`, `/assets/...`, and `/api/v1/...`. Open the admin console on the root domain, or on a subdomain that no tunnel uses.
+
+## Running without a domain
+
+`domain` is optional. When it is empty, the server runs on a bare `http://<ip>:<port>` and serves tunnels at `/t/<name>/` instead of `<name>.<domain>`. Use `public_scheme = "http"` unless TLS is terminated in front of the server: with `https`, admin cookies are marked `Secure` and login does not work over plain HTTP.
+
+Public URLs are built from the `Host` header of the request that asks for them, so connect the client with the same address that visitors use.
+
+How requests are mapped:
+
+- `/t/<name>` is stripped before forwarding and sent to the target as `X-Forwarded-Prefix`.
+- `Location` headers and cookie `Path` attributes from the target are mapped back below `/t/<name>`.
+- Root-absolute URLs such as `/assets/app.js` are redirected to the tunnel of the page that references them, using the `Referer` header.
+
+Limits, which do not apply when a domain is configured:
+
+- WebSocket URLs must include the prefix (`ws://<ip>:<port>/t/<name>/ws`), because browsers send no `Referer` for them.
+- Paths the server owns are never redirected: `/`, `/admin`, `/icon.png`, `/icon.svg`, `/metrics`, `/gh` and its existing `/api/v1/...` and `/api/admin/...` endpoints.
+- Single-page apps that rewrite the address bar to a root-absolute path lose the prefix. Configure the app's base path as `/t/<name>/` if it supports one.
+- `github_proxy_server_path_prefix` cannot be `/t` or start with `/t/`.
+
+Tunneled pages share the admin console's origin; read [Security](security.md#path-routed-tunnels) before exposing such a server.
+
+## Service
 
 Example systemd unit:
 

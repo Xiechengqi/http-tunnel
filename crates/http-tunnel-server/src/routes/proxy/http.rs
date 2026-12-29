@@ -325,7 +325,9 @@ fn build_tunnel_stream_response(
     body: ReceiverStream<std::result::Result<Bytes, Infallible>>,
 ) -> Response {
     let status = StatusCode::from_u16(start.status).unwrap_or(StatusCode::BAD_GATEWAY);
-    let mut builder = Response::builder().status(status);
+    let mut builder = Response::builder()
+        .status(status)
+        .extension(super::TunnelResponse);
     for (name, value) in start.headers {
         let Ok(name) = HeaderName::from_bytes(name.as_bytes()) else {
             continue;

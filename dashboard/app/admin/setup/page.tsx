@@ -20,9 +20,11 @@ export default function SetupPage() {
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
+    setScheme(window.location.protocol === "https:" ? "https" : "http");
     publicApi<SetupStatus>("/api/admin/setup/status")
       .then((status) => {
         if (status.database_url) setDatabaseUrl(status.database_url);
+        if (status.addr) setAddr(status.addr);
       })
       .catch(() => setError("Unable to load setup defaults. Refresh and try again."));
   }, []);
@@ -34,8 +36,8 @@ export default function SetupPage() {
       setError("Admin password must be at least 8 characters.");
       return;
     }
-    if (!domain.trim()) {
-      setError("Domain is required.");
+    if (/^\d{1,3}(\.\d{1,3}){3}(:\d+)?$/.test(domain.trim())) {
+      setError("Domain cannot be an IP address. Leave it blank to run on http://ip:port.");
       return;
     }
     setBusy(true);
@@ -80,10 +82,15 @@ export default function SetupPage() {
                 </Button>
               </span>
             </Field>
-            <Field label="Domain" help="Required. Base domain for public tunnel hosts, for example example.com.">
-              <Input value={domain} onChange={(event) => setDomain(event.target.value)} placeholder="example.com" />
+            <Field label="Domain" help="Optional. With a domain, tunnels use <name>.example.com and need wildcard DNS. Leave blank to run on a bare IP and port, where tunnels use /t/<name>/.">
+              <Input value={domain} onChange={(event) => setDomain(event.target.value)} placeholder="Blank for http://ip:port" />
             </Field>
-            <Field label="Public scheme" help="Required. Use https for public TLS/proxy deployments; use http for local plain HTTP.">
+            {domain.trim() ? null : (
+              <p className="rounded-md border border-amber-500/40 bg-amber-500/10 p-2 text-xs text-amber-800 dark:text-amber-200">
+                Without a domain, tunneled pages share this address with the admin console, so their scripts can act as a logged-in admin. Only let people you trust create tunnels.
+              </p>
+            )}
+            <Field label="Public scheme" help="Required. Use https for public TLS/proxy deployments; use http when opening the server directly at http://ip:port.">
               <Select value={scheme} onChange={(event) => setScheme(event.target.value)}>
                 <option value="https">https</option>
                 <option value="http">http</option>
@@ -96,7 +103,7 @@ export default function SetupPage() {
                 Advanced optional settings
               </summary>
               <div className="mt-4 grid gap-4">
-                <Field label="Listen address" help="Optional. Keep 0.0.0.0:8080 unless you need a different port.">
+                <Field label="Listen address" help="Optional. Defaults to the current listen address. Changes apply after a restart.">
                   <Input value={addr} onChange={(event) => setAddr(event.target.value)} />
                 </Field>
                 <Field label="Database URL" help="Optional override. Defaults to $HOME/.http-tunnel/http-tunnel.sqlite3.">

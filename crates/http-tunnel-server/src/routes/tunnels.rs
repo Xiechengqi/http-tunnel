@@ -346,7 +346,10 @@ pub async fn create(
         .max(60);
     let ttl_modifier = format!("+{ttl} seconds");
     let claim_modifier = create_claim_modifier(identity.as_ref(), ttl);
-    let url = cfg.public_url(&subdomain).unwrap_or_default();
+    let request_host = headers
+        .get(header::HOST)
+        .and_then(|value| value.to_str().ok());
+    let url = cfg.public_url(&subdomain, request_host).unwrap_or_default();
     let user_agent = headers
         .get(header::USER_AGENT)
         .and_then(|value| value.to_str().ok())
@@ -371,23 +374,14 @@ pub async fn create(
                 id: existing.id.clone(),
                 token,
                 url,
-                connect_url: tunnel_connect_url(&cfg, &existing.id),
+                connect_url: tunnel_connect_url(&cfg, request_host, &existing.id),
             })));
         }
         return Err(duplicate_subdomain_error());
     }
 
     let id = generate_tunnel_id();
-    let connect_url = format!(
-        "{}://{}/api/v1/tunnels/{}/connect",
-        if cfg.public_scheme == "https" {
-            "wss"
-        } else {
-            "ws"
-        },
-        cfg.domain.clone().unwrap_or_default(),
-        id
-    );
+    let connect_url = tunnel_connect_url(&cfg, request_host, &id);
 
     let result = sqlx::query(
         "INSERT INTO tunnels (id, subdomain, token_hash, status, expires_at, client_ip, client_user_agent, owner_client_id, owner_client_secret_hash, client_ttl_seconds, claim_expires_at, inspector_enabled) \
@@ -429,7 +423,7 @@ pub async fn create(
                         id: existing.id.clone(),
                         token,
                         url,
-                        connect_url: tunnel_connect_url(&cfg, &existing.id),
+                        connect_url: tunnel_connect_url(&cfg, request_host, &existing.id),
                     })));
                 }
             }
@@ -499,7 +493,11 @@ async fn reclaim_existing_subdomain(
     Ok(())
 }
 
-fn tunnel_connect_url(cfg: &http_tunnel_common::ServerConfig, id: &str) -> String {
+fn tunnel_connect_url(
+    cfg: &http_tunnel_common::ServerConfig,
+    request_host: Option<&str>,
+    id: &str,
+) -> String {
     format!(
         "{}://{}/api/v1/tunnels/{}/connect",
         if cfg.public_scheme == "https" {
@@ -507,7 +505,7 @@ fn tunnel_connect_url(cfg: &http_tunnel_common::ServerConfig, id: &str) -> Strin
         } else {
             "ws"
         },
-        cfg.domain.clone().unwrap_or_default(),
+        cfg.public_authority(request_host).unwrap_or_default(),
         id
     )
 }

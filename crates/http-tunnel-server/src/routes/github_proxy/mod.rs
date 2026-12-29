@@ -5,7 +5,7 @@ use axum::{
     http::{header, Request, StatusCode},
     response::Response,
 };
-use http_tunnel_common::ServerConfig;
+use http_tunnel_common::{config::PATH_ROUTE_PREFIX, ServerConfig};
 use std::{collections::HashMap, net::SocketAddr, time::Duration};
 
 mod matcher;
@@ -15,7 +15,8 @@ mod upstream;
 
 pub(crate) fn route_prefix(config: &ServerConfig) -> String {
     let prefix = config.github_proxy_server_path_prefix.trim();
-    if valid_route_prefix(prefix) {
+    let shadows_tunnels = config.root_domain().is_none() && is_tunnel_path_prefix(prefix);
+    if valid_route_prefix(prefix) && !shadows_tunnels {
         prefix.to_string()
     } else {
         tracing::warn!(
@@ -141,6 +142,13 @@ pub(crate) fn redirect_response(status: StatusCode, location: &str) -> Response 
         })
 }
 
+/// `/t/...` serves tunnels when no domain is configured.
+pub(crate) fn is_tunnel_path_prefix(value: &str) -> bool {
+    value
+        .strip_prefix(PATH_ROUTE_PREFIX)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
 fn valid_route_prefix(value: &str) -> bool {
     !value.is_empty()
         && value != "/"
@@ -176,7 +184,7 @@ fn root_domain_request(headers: &axum::http::HeaderMap, cfg: &ServerConfig) -> b
         .and_then(|host| host.split(':').next())
         .unwrap_or_default()
         .to_ascii_lowercase();
-    let Some(domain) = cfg.domain.as_deref() else {
+    let Some(domain) = cfg.root_domain() else {
         return true;
     };
     host == domain || host == format!("www.{domain}")
@@ -199,5 +207,10 @@ mod tests {
 
         cfg.github_proxy_server_path_prefix = "/github".to_string();
         assert_eq!(route_prefix(&cfg), "/github");
+
+        cfg.github_proxy_server_path_prefix = "/t".to_string();
+        assert_eq!(route_prefix(&cfg), "/gh");
+        cfg.domain = Some("example.com".to_string());
+        assert_eq!(route_prefix(&cfg), "/t");
     }
 }

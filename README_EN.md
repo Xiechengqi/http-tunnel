@@ -70,7 +70,17 @@ Open first-time setup:
 http://<server>/admin/setup
 ```
 
-Set the admin password, domain, public scheme, listen address, database URL, and other runtime settings.
+Set the admin password, domain (optional), public scheme, listen address, database URL, and other runtime settings.
+
+### Running without a domain (http://IP:port)
+
+Leave Domain blank and choose the `http` public scheme. Tunnels are then served by path and need no DNS:
+
+```text
+http://<server-ip>:8080/t/<name>/
+```
+
+See [Deployment](docs/deployment.md#running-without-a-domain) for compatibility limits and security notes. Tunneled pages share the admin console's origin, so only let people you trust create tunnels.
 
 Create a client config:
 

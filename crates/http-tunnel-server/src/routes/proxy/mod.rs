@@ -3,6 +3,7 @@ use axum::{
     body::Body,
     extract::{connect_info::ConnectInfo, Path, State},
     http::{header, Request, StatusCode},
+    middleware::Next,
     response::{IntoResponse, Redirect, Response},
 };
 use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
@@ -16,7 +17,13 @@ use std::{collections::VecDeque, net::SocketAddr, time::Duration};
 
 mod http;
 mod pages;
+mod path_mode;
 mod ws;
+
+/// Marks responses that act for a tunnel target rather than the server itself, so
+/// the server's security headers are not forced onto them.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct TunnelResponse;
 
 #[derive(Debug, Clone)]
 pub(crate) struct ProxyRequestMeta {
@@ -52,7 +59,7 @@ pub async fn root(
     }
 
     let host = request_host(&req);
-    let Some(domain) = cfg.domain.as_deref() else {
+    let Some(domain) = cfg.root_domain() else {
         return page_response(pages::index_page());
     };
     if host == domain || host == format!("www.{domain}") {
@@ -64,6 +71,35 @@ pub async fn root(
             .into_response();
     }
     page_response(pages::index_page())
+}
+
+/// Sends requests for `<name>.<domain>` to the tunnel before the server's own
+/// routes can claim them, so tunneled apps may use `/assets`, `/admin`, `POST /`
+/// and so on. Hosts without a tunnel keep reaching the server, because operators
+/// may open the dashboard through another subdomain.
+pub async fn tunnel_host_first(
+    State(state): State<AppState>,
+    ConnectInfo(remote_addr): ConnectInfo<SocketAddr>,
+    req: Request<Body>,
+    next: Next,
+) -> Response {
+    let subdomain = {
+        let cfg = state.config.read().await;
+        cfg.root_domain()
+            .and_then(|domain| host_subdomain(&request_host(&req), domain))
+    };
+    let Some(subdomain) = subdomain else {
+        return next.run(req).await;
+    };
+    let tunnel = sqlx::query("SELECT 1 FROM tunnels WHERE subdomain = ?1 AND status != 'deleted'")
+        .bind(&subdomain)
+        .fetch_optional(&state.pool)
+        .await;
+    match tunnel {
+        Ok(None) => next.run(req).await,
+        // The fallback repeats the lookup and reports database errors.
+        Ok(Some(_)) | Err(_) => fallback_inner(state, req, remote_addr).await,
+    }
 }
 
 pub async fn admin(State(state): State<AppState>) -> Response {
@@ -90,12 +126,36 @@ pub async fn icon_svg() -> Response {
     page_response(pages::static_asset("icon.svg"))
 }
 
-pub async fn static_asset(Path(path): Path<String>) -> Response {
-    page_response(pages::static_asset(&format!("assets/{path}")))
+pub async fn static_asset(
+    State(state): State<AppState>,
+    ConnectInfo(remote_addr): ConnectInfo<SocketAddr>,
+    Path(path): Path<String>,
+    req: Request<Body>,
+) -> Response {
+    asset_response(state, remote_addr, req, &format!("assets/{path}")).await
 }
 
-pub async fn next_asset(Path(path): Path<String>) -> Response {
-    page_response(pages::static_asset(&format!("_next/{path}")))
+pub async fn next_asset(
+    State(state): State<AppState>,
+    ConnectInfo(remote_addr): ConnectInfo<SocketAddr>,
+    Path(path): Path<String>,
+    req: Request<Body>,
+) -> Response {
+    asset_response(state, remote_addr, req, &format!("_next/{path}")).await
+}
+
+async fn asset_response(
+    state: AppState,
+    remote_addr: SocketAddr,
+    req: Request<Body>,
+    path: &str,
+) -> Response {
+    let asset = pages::static_asset(path);
+    // Path routed tunnels share these URLs, e.g. Vite and Next.js bundles.
+    if asset.is_none() && state.config.read().await.root_domain().is_none() {
+        return fallback_inner(state, req, remote_addr).await;
+    }
+    page_response(asset)
 }
 
 pub async fn fallback(
@@ -106,7 +166,11 @@ pub async fn fallback(
     fallback_inner(state, req, remote_addr).await
 }
 
-async fn fallback_inner(state: AppState, req: Request<Body>, remote_addr: SocketAddr) -> Response {
+async fn fallback_inner(
+    state: AppState,
+    mut req: Request<Body>,
+    remote_addr: SocketAddr,
+) -> Response {
     let cfg = state.config.read().await.clone();
     let host = request_host(&req);
     let meta = proxy_request_meta(req.headers(), remote_addr, &cfg);
@@ -119,27 +183,44 @@ async fn fallback_inner(state: AppState, req: Request<Body>, remote_addr: Socket
         );
     }
 
-    let Some(domain) = cfg.domain.as_deref() else {
-        return tunnel_error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "setup_required",
-            "domain is not configured",
-        );
+    let Some(domain) = cfg.root_domain() else {
+        let is_ws = is_ws_upgrade(&req);
+        return match path_mode::route(&mut req, is_ws) {
+            path_mode::PathRoute::Tunnel { subdomain, prefix } => {
+                let public_host = meta.host.clone().unwrap_or_default();
+                let response = serve_tunnel(state, cfg, subdomain, req, meta).await;
+                path_mode::finish_response(response, &prefix, &public_host)
+            }
+            path_mode::PathRoute::Redirect(response) => response,
+            path_mode::PathRoute::NotFound => tunnel_error(
+                StatusCode::NOT_FOUND,
+                "tunnel_not_found",
+                "path is not served; tunnels are available at /t/<name>/",
+            ),
+        };
     };
 
     if host == domain || host == format!("www.{domain}") {
         return page_response(pages::index_page());
     }
 
-    let suffix = format!(".{domain}");
-    let Some(subdomain) = host.strip_suffix(&suffix).map(normalize_subdomain) else {
+    let Some(subdomain) = host_subdomain(&host, domain) else {
         return tunnel_error(
             StatusCode::NOT_FOUND,
             "tunnel_not_found",
             "host is not served",
         );
     };
+    serve_tunnel(state, cfg, subdomain, req, meta).await
+}
 
+async fn serve_tunnel(
+    state: AppState,
+    cfg: ServerConfig,
+    subdomain: String,
+    req: Request<Body>,
+    meta: ProxyRequestMeta,
+) -> Response {
     let row = match sqlx::query(
         "SELECT id, status, enabled, access_policy, access_token_hash, access_username, access_password_hash, \
                 allowed_methods, blocked_path_prefixes, inspector_enabled, rate_limit_per_minute \
@@ -531,6 +612,12 @@ async fn enforce_per_tunnel_rate_limit(
     }
     bucket.push_back(now);
     None
+}
+
+fn host_subdomain(host: &str, domain: &str) -> Option<String> {
+    host.strip_suffix(domain)?
+        .strip_suffix('.')
+        .map(normalize_subdomain)
 }
 
 fn request_host(req: &Request<Body>) -> String {

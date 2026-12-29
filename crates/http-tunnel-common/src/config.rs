@@ -6,6 +6,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
+/// Path prefix that serves tunnels as `/t/<name>/` when no domain is configured.
+pub const PATH_ROUTE_PREFIX: &str = "/t";
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct ServerConfig {
@@ -162,15 +165,34 @@ impl ServerConfig {
 
     pub fn setup_required(&self) -> bool {
         self.admin_password_hash.is_none()
-            || self.domain.as_deref().unwrap_or_default().is_empty()
             || self.public_scheme.is_empty()
             || self.database_url.is_empty()
     }
 
-    pub fn public_url(&self, subdomain: &str) -> Option<String> {
+    /// The configured base domain. `None` means tunnels are routed by path
+    /// (`/t/<name>/`), so the server can run on a bare `ip:port`.
+    pub fn root_domain(&self) -> Option<&str> {
         self.domain
-            .as_ref()
-            .map(|domain| format!("{}://{}.{}", self.public_scheme, subdomain, domain))
+            .as_deref()
+            .map(str::trim)
+            .filter(|domain| !domain.is_empty())
+    }
+
+    /// Host that clients should use to reach this server. Without a domain the
+    /// server does not know its public address, so the caller's `Host` is used.
+    pub fn public_authority<'a>(&'a self, request_host: Option<&'a str>) -> Option<&'a str> {
+        self.root_domain()
+            .or(request_host.filter(|host| !host.is_empty()))
+    }
+
+    pub fn public_url(&self, subdomain: &str, request_host: Option<&str>) -> Option<String> {
+        let scheme = &self.public_scheme;
+        match self.root_domain() {
+            Some(domain) => Some(format!("{scheme}://{subdomain}.{domain}")),
+            None => self
+                .public_authority(request_host)
+                .map(|host| format!("{scheme}://{host}{PATH_ROUTE_PREFIX}/{subdomain}/")),
+        }
     }
 
     pub fn github_proxy_url(&self) -> Option<String> {
@@ -528,6 +550,30 @@ mod tests {
                 None => env::remove_var("HOME"),
             }
         }
+    }
+
+    #[test]
+    fn public_url_uses_request_host_path_without_domain() {
+        let mut cfg = ServerConfig {
+            public_scheme: "http".to_string(),
+            admin_password_hash: Some("hash".to_string()),
+            ..ServerConfig::default()
+        };
+        assert!(!cfg.setup_required());
+        assert_eq!(
+            cfg.public_url("demo", Some("1.2.3.4:8080")).as_deref(),
+            Some("http://1.2.3.4:8080/t/demo/")
+        );
+        assert_eq!(cfg.public_url("demo", None), None);
+
+        cfg.domain = Some(" ".to_string());
+        assert_eq!(cfg.root_domain(), None);
+
+        cfg.domain = Some("example.com".to_string());
+        assert_eq!(
+            cfg.public_url("demo", Some("1.2.3.4:8080")).as_deref(),
+            Some("http://demo.example.com")
+        );
     }
 
     #[test]

@@ -3341,6 +3341,225 @@ async fn admin_cleanup_uses_configured_retention_and_reports_counts() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn server_without_domain_routes_tunnels_by_path() {
+    let workspace = workspace_root();
+    let server_port = free_port();
+    let target_port = free_port();
+    let test_dir = unique_test_dir("path-mode");
+    std::fs::create_dir_all(&test_dir).unwrap();
+
+    let _target = start_target(target_port).await;
+    let server = TestServer::start(&workspace, &test_dir, server_port).await;
+    let base = format!("http://127.0.0.1:{server_port}");
+    let http = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let response = http
+        .post(format!("{base}/api/admin/setup/init"))
+        .json(&serde_json::json!({
+            "admin_password": "password123",
+            "domain": "",
+            "public_scheme": "http",
+            "addr": format!("127.0.0.1:{}", server.port),
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(body["data"]["setup_required"], false);
+
+    let created = create_tunnel(&http, server_port, "urls").await;
+    assert_eq!(created["data"]["url"], format!("{base}/t/urls/"));
+    assert!(created["data"]["connect_url"]
+        .as_str()
+        .unwrap()
+        .starts_with(&format!("ws://127.0.0.1:{server_port}/api/v1/tunnels/")));
+
+    let _client = start_client(&workspace, server_port, target_port, "pathy");
+    let mut hello = None;
+    for _ in 0..120 {
+        let response = http
+            .get(format!("{base}/t/pathy/hello?x=1"))
+            .send()
+            .await
+            .unwrap();
+        if response.status().is_success() {
+            hello = Some(response);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    let hello = hello.expect("tunnel became available");
+    assert_no_server_policies(hello.headers());
+    let body = hello.text().await.unwrap();
+    assert!(body.contains("path=/hello?x=1\n"), "{body}");
+    assert!(body.contains("subdomain=pathy\n"), "{body}");
+
+    let dashboard: Value = http
+        .get(format!("{base}/api/v1/dashboard"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(dashboard["data"]["server_url"], base);
+    assert!(dashboard["data"]["tunnels"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|tunnel| tunnel["url"] == format!("{base}/t/pathy/")));
+
+    // Root-absolute assets, including paths the server itself routes, follow the
+    // page that referenced them.
+    for (path, referer, location) in [
+        ("/t/pathy", None, "/t/pathy/"),
+        ("/app.js?v=1", Some("/t/pathy/"), "/t/pathy/app.js?v=1"),
+        ("/assets/a.js", Some("/t/pathy/"), "/t/pathy/assets/a.js"),
+        ("/_next/a.js", Some("/t/pathy/"), "/t/pathy/_next/a.js"),
+    ] {
+        let mut request = http.get(format!("{base}{path}"));
+        if let Some(referer) = referer {
+            request = request.header("referer", format!("{base}{referer}"));
+        }
+        let response = request.send().await.unwrap();
+        assert_eq!(response.status(), StatusCode::TEMPORARY_REDIRECT, "{path}");
+        assert_eq!(response.headers()["location"], location);
+        assert_no_server_policies(response.headers());
+    }
+
+    let response = http
+        .get(format!("{base}/t/pathy/own-policies"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        response.headers()["content-security-policy"],
+        "default-src https:"
+    );
+    // Hiding the path from the same origin would break root-absolute links.
+    assert_eq!(response.headers()["referrer-policy"], "same-origin");
+
+    let response = http
+        .get(format!("{base}/t/pathy/redirect-login"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::FOUND);
+    assert_eq!(response.headers()["location"], "/t/pathy/login");
+    assert_eq!(response.headers()["set-cookie"], "sid=1; Path=/t/pathy");
+
+    let (mut ws, _) =
+        tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{server_port}/t/pathy/ws"))
+            .await
+            .unwrap();
+    ws.send(TungsteniteMessage::Text("ping".into()))
+        .await
+        .unwrap();
+    let echoed = ws.next().await.unwrap().unwrap();
+    assert_eq!(echoed, TungsteniteMessage::Text("ping".into()));
+
+    for path in ["/app.js", "/t/missing/", "/assets/a.js"] {
+        let response = http.get(format!("{base}{path}")).send().await.unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path}");
+    }
+    let index = http.get(format!("{base}/")).send().await.unwrap();
+    assert_eq!(index.status(), StatusCode::OK);
+    assert_eq!(index.headers()["referrer-policy"], "no-referrer");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn tunnel_host_takes_precedence_over_server_routes() {
+    let workspace = workspace_root();
+    let server_port = free_port();
+    let target_port = free_port();
+    let test_dir = unique_test_dir("tunnel-host-first");
+    std::fs::create_dir_all(&test_dir).unwrap();
+
+    let _target = start_target(target_port).await;
+    let server = TestServer::start(&workspace, &test_dir, server_port).await;
+    server.setup().await;
+    let _client = start_client(&workspace, server_port, target_port, "routes");
+    let http = reqwest::Client::new();
+    let _ = wait_for_tunnel_get(&http, server_port, "routes", "/hello").await;
+
+    let send = |method: reqwest::Method, host: &str, path: &str| {
+        http.request(method, format!("http://127.0.0.1:{server_port}{path}"))
+            .header(HOST, host)
+            .body("x")
+            .send()
+    };
+    for (method, path) in [
+        ("GET", "/"),
+        ("POST", "/"),
+        ("GET", "/assets/a.js"),
+        ("POST", "/assets/a.js"),
+        ("GET", "/_next/static/a.js"),
+        ("GET", "/icon.png"),
+        ("GET", "/admin"),
+        ("GET", "/metrics"),
+        ("GET", "/api/v1/health"),
+        ("PUT", "/api/v1/tunnels"),
+        ("POST", "/api/admin/login"),
+    ] {
+        let response = send(method.parse().unwrap(), "routes.127.0.0.1", path)
+            .await
+            .unwrap();
+        assert_eq!(
+            response.headers().get("x-target").map(|v| v.as_bytes()),
+            Some(&b"ok"[..]),
+            "{method} {path}"
+        );
+        let body = response.text().await.unwrap();
+        assert!(
+            body.contains(&format!("method={method}\npath={path}\nbody=x\n")),
+            "{method} {path}: {body}"
+        );
+    }
+
+    // Tunneled apps keep their own security headers and get none from the server,
+    // even below paths that are the admin console on the root domain.
+    let get = reqwest::Method::GET;
+    let response = send(get.clone(), "routes.127.0.0.1", "/own-policies")
+        .await
+        .unwrap();
+    for (name, value) in [
+        ("content-security-policy", "default-src https:"),
+        ("x-frame-options", "SAMEORIGIN"),
+        ("referrer-policy", "no-referrer"),
+        ("permissions-policy", "camera=(self)"),
+        ("cross-origin-opener-policy", "unsafe-none"),
+    ] {
+        assert_eq!(response.headers()[name], value, "{name}");
+        assert_eq!(response.headers().get_all(name).iter().count(), 1);
+    }
+    let response = send(get.clone(), "routes.127.0.0.1", "/admin")
+        .await
+        .unwrap();
+    assert_no_server_policies(response.headers());
+    assert!(!response.headers().contains_key("cache-control"));
+
+    // Pages and errors generated by the server stay protected.
+    for (host, path) in [("127.0.0.1", "/admin"), ("missing.127.0.0.1", "/x")] {
+        let response = send(get.clone(), host, path).await.unwrap();
+        for name in SERVER_POLICY_HEADERS {
+            assert!(response.headers().contains_key(name), "{host}{path} {name}");
+        }
+    }
+
+    // The root domain, and subdomains without a tunnel, still reach the server.
+    for host in ["127.0.0.1", "www.127.0.0.1", "ops.127.0.0.1"] {
+        for path in ["/admin", "/api/v1/health"] {
+            let response = send(reqwest::Method::GET, host, path).await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK, "{host}{path}");
+            assert!(response.headers().get("x-target").is_none(), "{host}{path}");
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn setup_init_rejects_invalid_config() {
     let workspace = workspace_root();
     let server_port = free_port();
@@ -3684,6 +3903,8 @@ impl TestServer {
 async fn start_target(port: u16) -> TargetGuard {
     let app = Router::new()
         .route("/ws", get(target_ws_handler))
+        .route("/redirect-login", get(target_redirect_handler))
+        .route("/own-policies", get(target_policies_handler))
         .fallback(any(target_handler));
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
         .await
@@ -3726,6 +3947,43 @@ async fn turnstile_mock_handler(request: Request<Body>) -> Response {
     let body = String::from_utf8_lossy(&body);
     let success = body.split('&').any(|part| part == "response=ok");
     axum::Json(serde_json::json!({"success": success})).into_response()
+}
+
+const SERVER_POLICY_HEADERS: [&str; 6] = [
+    "content-security-policy",
+    "x-frame-options",
+    "referrer-policy",
+    "permissions-policy",
+    "cross-origin-opener-policy",
+    "x-content-type-options",
+];
+
+fn assert_no_server_policies(headers: &HeaderMap) {
+    for name in SERVER_POLICY_HEADERS {
+        assert!(!headers.contains_key(name), "unexpected {name}");
+    }
+}
+
+async fn target_policies_handler() -> Response {
+    (
+        [
+            ("content-security-policy", "default-src https:"),
+            ("x-frame-options", "SAMEORIGIN"),
+            ("referrer-policy", "no-referrer"),
+            ("permissions-policy", "camera=(self)"),
+            ("cross-origin-opener-policy", "unsafe-none"),
+        ],
+        "ok",
+    )
+        .into_response()
+}
+
+async fn target_redirect_handler() -> Response {
+    (
+        StatusCode::FOUND,
+        [("location", "/login"), ("set-cookie", "sid=1; Path=/")],
+    )
+        .into_response()
 }
 
 async fn target_ws_handler(ws: WebSocketUpgrade) -> Response {

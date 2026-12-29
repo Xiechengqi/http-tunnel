@@ -74,7 +74,25 @@ https://<subdomain>.<domain>
 http://<server>/admin/setup
 ```
 
-完成管理员密码、域名、公网协议、监听地址、数据库地址等初始化配置。
+完成管理员密码、域名（可选）、公网协议、监听地址、数据库地址等初始化配置。
+
+### 无域名运行（http://IP:port）
+
+没有域名时，setup 中 Domain 留空、Public scheme 选 `http` 即可。此时隧道按路径访问，无需 DNS：
+
+```text
+http://<server-ip>:8080/t/<name>/
+```
+
+```bash
+http-tunnel-client connect \
+  --server http://<server-ip>:8080 \
+  --subdomain demo \
+  --target http://127.0.0.1:3000
+# public url: http://<server-ip>:8080/t/demo/
+```
+
+路径模式的兼容性限制和安全注意事项见 [Deployment](docs/deployment.md#running-without-a-domain)。隧道页面与管理后台同源，请只允许可信的人创建隧道。
 
 创建客户端配置：
 

@@ -1,5 +1,5 @@
 use super::*;
-use crate::net::cidr_is_valid;
+use crate::{net::cidr_is_valid, routes::github_proxy::is_tunnel_path_prefix};
 use axum::{extract::connect_info::ConnectInfo, extract::State, http::HeaderMap, Json};
 use http_tunnel_common::{
     api::ApiResponse,
@@ -381,9 +381,12 @@ pub(crate) fn validate_server_config(cfg: &ServerConfig) -> Vec<String> {
     if !matches!(cfg.public_scheme.as_str(), "http" | "https") {
         errors.push("public_scheme must be either \"http\" or \"https\"".to_string());
     }
-    match cfg.domain.as_deref().map(str::trim) {
-        Some(domain) if !domain.is_empty() => validate_domain(domain, &mut errors),
-        _ => errors.push("domain is required".to_string()),
+    if let Some(domain) = cfg.root_domain() {
+        validate_domain(domain, &mut errors);
+    } else if is_tunnel_path_prefix(cfg.github_proxy_server_path_prefix.trim()) {
+        errors.push(
+            "github_proxy_server_path_prefix must not use /t while domain is empty".to_string(),
+        );
     }
     if !cfg.database_url.starts_with("sqlite://") {
         errors.push("database_url must start with sqlite://".to_string());
@@ -552,7 +555,7 @@ pub(crate) fn config_schema_entries() -> Vec<ConfigFieldSchema> {
             false,
             true,
             "",
-            "Public root domain used for subdomain routing.",
+            "Public root domain used for subdomain routing. Leave empty to serve tunnels at /t/<name>/ on ip:port.",
         ),
         schema(
             "public_scheme",
@@ -1056,7 +1059,7 @@ fn config_field_metadata(key: &str) -> ConfigFieldMetadata {
         value_type: "string",
         required: matches!(
             key,
-            "domain" | "public_scheme" | "addr" | "database_url" | "data_dir" | "release_tag"
+            "public_scheme" | "addr" | "database_url" | "data_dir" | "release_tag"
         ),
         allowed_values: &[],
         min: None,
@@ -1249,10 +1252,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn default_config_reports_missing_domain_only() {
-        let cfg = ServerConfig::default();
-        let errors = validate_server_config(&cfg);
-        assert_eq!(errors, vec!["domain is required"]);
+    fn default_config_without_domain_is_valid() {
+        let mut cfg = ServerConfig::default();
+        assert!(validate_server_config(&cfg).is_empty());
+
+        cfg.github_proxy_server_path_prefix = "/t/gh".to_string();
+        assert_eq!(validate_server_config(&cfg).len(), 1);
+        cfg.domain = Some("example.com".to_string());
+        assert!(validate_server_config(&cfg).is_empty());
     }
 
     #[test]

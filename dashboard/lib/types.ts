@@ -233,6 +233,7 @@ export type SetupStatus = {
   setup_required: boolean;
   has_admin_password: boolean;
   has_domain: boolean;
+  addr?: string;
   has_public_scheme: boolean;
   has_database_url: boolean;
   database_url: string;

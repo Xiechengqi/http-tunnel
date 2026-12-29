@@ -2,9 +2,15 @@ use crate::{
     error::{AppError, Result},
     state::{AppState, TunnelTrafficSnapshot},
 };
-use axum::{extract::State, http::StatusCode, response::IntoResponse, Json};
+use axum::{
+    extract::State,
+    http::{header, HeaderMap, StatusCode},
+    response::IntoResponse,
+    Json,
+};
 use http_tunnel_common::{
-    api::ApiResponse, build_info::BuildInfo, country::normalize_country_code,
+    api::ApiResponse, build_info::BuildInfo, config::PATH_ROUTE_PREFIX,
+    country::normalize_country_code,
 };
 use serde::{Deserialize, Serialize};
 use sqlx::{Row, SqlitePool};
@@ -136,12 +142,18 @@ pub async fn health() -> Json<ApiResponse<Health>> {
     Json(ApiResponse::ok(Health { status: "ok" }))
 }
 
-pub async fn dashboard(State(state): State<AppState>) -> Json<ApiResponse<DashboardSummary>> {
+pub async fn dashboard(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Json<ApiResponse<DashboardSummary>> {
+    let request_host = headers
+        .get(header::HOST)
+        .and_then(|value| value.to_str().ok());
     let cfg = state.config.read().await.clone();
     let setup_required = cfg.setup_required();
     let database_ok = sqlx::query("SELECT 1").execute(&state.pool).await.is_ok();
     let runtime = runtime_tunnel_metrics(&state).await;
-    let tunnels = public_tunnels(&state, &cfg, &runtime).await;
+    let tunnels = public_tunnels(&state, &cfg, request_host, &runtime).await;
     let country_sources = public_country_sources(&state, &runtime).await;
     let stats = dashboard_stats(&tunnels, &country_sources);
 
@@ -153,7 +165,7 @@ pub async fn dashboard(State(state): State<AppState>) -> Json<ApiResponse<Dashbo
         },
         setup_required,
         generated_at_unix_seconds: unix_now(),
-        server_url: dashboard_server_url(&cfg),
+        server_url: dashboard_server_url(&cfg, request_host),
         github_proxy: cfg.github_proxy_url(),
         stats,
         tunnels,
@@ -225,13 +237,16 @@ pub async fn network(State(state): State<AppState>) -> Json<ApiResponse<NetworkS
     }))
 }
 
-fn dashboard_server_url(cfg: &http_tunnel_common::ServerConfig) -> Option<String> {
+fn dashboard_server_url(
+    cfg: &http_tunnel_common::ServerConfig,
+    request_host: Option<&str>,
+) -> Option<String> {
     let scheme = cfg.public_scheme.trim();
-    let domain = cfg.domain.as_deref()?.trim();
-    if scheme.is_empty() || domain.is_empty() {
+    let authority = cfg.public_authority(request_host)?;
+    if scheme.is_empty() {
         return None;
     }
-    Some(format!("{scheme}://{domain}"))
+    Some(format!("{scheme}://{authority}"))
 }
 
 pub async fn ready(State(state): State<AppState>) -> axum::response::Response {
@@ -288,6 +303,7 @@ async fn runtime_tunnel_metrics(state: &AppState) -> HashMap<String, RuntimeTunn
 async fn public_tunnels(
     state: &AppState,
     cfg: &http_tunnel_common::ServerConfig,
+    request_host: Option<&str>,
     runtime: &HashMap<String, RuntimeTunnelMetrics>,
 ) -> Vec<PublicTunnel> {
     let rows = sqlx::query(
@@ -377,8 +393,8 @@ async fn public_tunnels(
             let source = public_source(row_country_code, row_country, source_present);
             PublicTunnel {
                 url: cfg
-                    .public_url(&subdomain)
-                    .unwrap_or_else(|| format!("/{subdomain}")),
+                    .public_url(&subdomain, request_host)
+                    .unwrap_or_else(|| format!("{PATH_ROUTE_PREFIX}/{subdomain}/")),
                 subdomain,
                 status,
                 connected,
