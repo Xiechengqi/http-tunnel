@@ -13,6 +13,10 @@ mod rewrite;
 mod rules;
 mod upstream;
 
+/// Marks responses carrying GitHub content, which must not run scripts here.
+#[derive(Clone, Copy)]
+pub(crate) struct GithubProxyResponse;
+
 pub(crate) fn route_prefix(config: &ServerConfig) -> String {
     let prefix = config.github_proxy_server_path_prefix.trim();
     let shadows_tunnels = config.root_domain().is_none() && is_tunnel_path_prefix(prefix);
@@ -116,7 +120,7 @@ pub async fn proxy(
         &route_prefix,
         cfg.github_proxy_server_size_limit_bytes,
         Duration::from_secs(cfg.github_proxy_server_request_timeout_seconds.max(1)),
-        Some(state.start_github_proxy_activity()),
+        state.start_github_proxy_activity(),
     )
     .await
 }

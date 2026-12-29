@@ -15,6 +15,7 @@ mod setup;
 mod tunnels;
 
 pub(crate) use admin::{spawn_auto_upgrade_job, startup_binary_sha256};
+pub(crate) use github_proxy::GithubProxyResponse;
 pub(crate) use proxy::TunnelResponse;
 
 pub(crate) fn github_proxy_route_prefix(config: &ServerConfig) -> String {

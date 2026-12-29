@@ -14,7 +14,7 @@ use http_tunnel_common::{
 };
 use serde::{Deserialize, Serialize};
 use sqlx::{Row, SqlitePool};
-use std::{collections::HashMap, net::IpAddr, time::UNIX_EPOCH};
+use std::{collections::HashMap, net::IpAddr, sync::atomic::Ordering, time::UNIX_EPOCH};
 
 const MAX_PUBLIC_TUNNELS: i64 = 2_000;
 const DASHBOARD_PRESENCE_WINDOW_SECONDS: i64 = 30;
@@ -67,7 +67,15 @@ pub struct NetworkSnapshot {
     pub active_streams: usize,
     pub total_bytes_in: u64,
     pub total_bytes_out: u64,
+    pub github_proxy: NetworkGithubProxySnapshot,
     pub tunnels: Vec<NetworkTunnelSnapshot>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct NetworkGithubProxySnapshot {
+    pub active_streams: usize,
+    pub bytes_in: u64,
+    pub bytes_out: u64,
 }
 
 #[derive(Debug, Serialize)]
@@ -155,7 +163,8 @@ pub async fn dashboard(
     let runtime = runtime_tunnel_metrics(&state).await;
     let tunnels = public_tunnels(&state, &cfg, request_host, &runtime).await;
     let country_sources = public_country_sources(&state, &runtime).await;
-    let stats = dashboard_stats(&tunnels, &country_sources);
+    let mut stats = dashboard_stats(&tunnels, &country_sources);
+    stats.active_streams += state.github_proxy_active_streams.load(Ordering::Relaxed);
 
     Json(ApiResponse::ok(DashboardSummary {
         ready: if setup_required || !database_ok {
@@ -196,10 +205,16 @@ pub async fn network(State(state): State<AppState>) -> Json<ApiResponse<NetworkS
     .await
     .unwrap_or_default();
 
-    let mut total_bytes_in = 0_u64;
-    let mut total_bytes_out = 0_u64;
+    let github_proxy_traffic = state.github_proxy_traffic.snapshot();
+    let github_proxy = NetworkGithubProxySnapshot {
+        active_streams: state.github_proxy_active_streams.load(Ordering::Relaxed),
+        bytes_in: github_proxy_traffic.bytes_in,
+        bytes_out: github_proxy_traffic.bytes_out,
+    };
+    let mut total_bytes_in = github_proxy.bytes_in;
+    let mut total_bytes_out = github_proxy.bytes_out;
     let mut active_sessions = 0_usize;
-    let mut active_streams = 0_usize;
+    let mut active_streams = github_proxy.active_streams;
     let tunnels = rows
         .into_iter()
         .map(|row| {
@@ -233,6 +248,7 @@ pub async fn network(State(state): State<AppState>) -> Json<ApiResponse<NetworkS
         active_streams,
         total_bytes_in,
         total_bytes_out,
+        github_proxy,
         tunnels,
     }))
 }
@@ -672,6 +688,23 @@ fn normalize_presence_session_id(session_id: &str) -> Result<String> {
 mod tests {
     use super::*;
     use sqlx::sqlite::SqlitePoolOptions;
+
+    #[tokio::test]
+    async fn network_snapshot_includes_github_proxy_traffic() {
+        let state = AppState::for_tests();
+        let activity = state.start_github_proxy_activity();
+        activity.traffic().add_bytes_in(10);
+        activity.traffic().add_bytes_out(2_000);
+
+        let Json(response) = network(State(state.clone())).await;
+        let snapshot = response.data.expect("network snapshot");
+
+        assert_eq!(snapshot.active_streams, 1);
+        assert_eq!(snapshot.total_bytes_in, 10);
+        assert_eq!(snapshot.total_bytes_out, 2_000);
+        assert_eq!(snapshot.github_proxy.active_streams, 1);
+        assert_eq!(snapshot.github_proxy.bytes_out, 2_000);
+    }
 
     #[test]
     fn validates_presence_session_id() {

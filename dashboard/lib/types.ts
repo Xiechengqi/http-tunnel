@@ -75,7 +75,14 @@ export type NetworkSnapshot = {
   active_streams: number;
   total_bytes_in: number;
   total_bytes_out: number;
+  github_proxy: NetworkGithubProxySnapshot;
   tunnels: NetworkTunnelSnapshot[];
+};
+
+export type NetworkGithubProxySnapshot = {
+  active_streams: number;
+  bytes_in: number;
+  bytes_out: number;
 };
 
 export type NetworkTunnelSnapshot = {

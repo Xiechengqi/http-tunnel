@@ -57,6 +57,21 @@ pub(crate) fn match_url(url: &Url) -> Option<GithubUrlMatch> {
     }
 }
 
+/// Hosts GitHub redirects downloads to. They are only reached by following such
+/// a redirect, never from a client supplied URL.
+pub(crate) fn is_download_host(url: &Url) -> bool {
+    matches!(url.scheme(), "http" | "https")
+        && matches!(
+            url.host_str(),
+            Some(
+                "release-assets.githubusercontent.com"
+                    | "objects.githubusercontent.com"
+                    | "media.githubusercontent.com"
+                    | "codeload.github.com"
+            )
+        )
+}
+
 fn match_github_path(segments: &[&str]) -> Option<GithubUrlMatch> {
     if segments.len() < 3 {
         return None;
@@ -163,6 +178,26 @@ mod tests {
                 repo: None,
             }
         );
+    }
+
+    #[test]
+    fn download_hosts_are_not_accepted_from_clients() {
+        for value in [
+            "https://release-assets.githubusercontent.com/github-production-release-asset/1/2",
+            "https://objects.githubusercontent.com/github-production-release-asset/1/2",
+            "https://media.githubusercontent.com/media/owner/repo/main/file.bin",
+            "https://codeload.github.com/owner/repo/tar.gz/refs/tags/v1",
+        ] {
+            assert!(is_download_host(&Url::parse(value).unwrap()), "{value}");
+            assert!(parse_allowed_url(value).is_none(), "{value}");
+        }
+        for value in [
+            "https://github.com/owner/repo/archive/main.zip",
+            "https://codeload.github.com.example.com/owner/repo",
+            "ftp://codeload.github.com/owner/repo",
+        ] {
+            assert!(!is_download_host(&Url::parse(value).unwrap()), "{value}");
+        }
     }
 
     #[test]

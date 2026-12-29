@@ -170,11 +170,11 @@ By default, server config, the SQLite database, and local data files live in `$H
 | Upgrade/restart | `release_repo`, `release_tag`, `github_proxy`, `auto_upgrade_enabled`, `systemd_unit` |
 | GitHub Proxy Server | `github_proxy_server_enabled`, `github_proxy_server_path_prefix`, `github_proxy_server_size_limit_bytes`, `github_proxy_server_request_timeout_seconds`, `github_proxy_server_jsdelivr`, `github_proxy_server_white_list`, `github_proxy_server_black_list`, `github_proxy_server_pass_list` |
 
-`github_proxy` is only an external proxy prefix for server self-upgrade downloads. `github_proxy_server_*` exposes this server as a root-domain GitHub proxy for external users, is disabled by default, and requires the server itself to reach GitHub directly.
+`github_proxy` is only an external proxy prefix for server self-upgrade downloads. `github_proxy_server_*` exposes this server as a root-domain GitHub proxy for external users, is enabled by default, and requires the server itself to reach GitHub directly.
 
 ### GitHub Proxy Server
 
-When `github_proxy_server_enabled = true`, the server exposes a root-domain GitHub proxy. The default entrypoint is `/gh`:
+`github_proxy_server_enabled` defaults to `true`, which exposes a root-domain GitHub proxy at `/gh`. It needs no login, so anyone can use it; set it to `false` if you do not want it, or limit the repositories with `github_proxy_server_white_list`. A `server.toml` saved by an older version that contains `false` stays disabled after an upgrade:
 
 ```text
 https://example.com/gh/https://github.com/owner/repo/releases/download/v1.0/app.tar.gz
@@ -185,6 +185,8 @@ https://example.com/gh/raw.githubusercontent.com/owner/repo/main/file.txt
 `/gh?q=https://github.com/...` redirects to the canonical `/gh/<target>` path. This feature only handles root-domain requests such as `example.com` or `www.example.com`; `/gh/...` on a tunnel subdomain still goes through normal tunnel proxy routing. `github_proxy_server_path_prefix` defaults to `/gh`, cannot use reserved prefixes such as `/api`, `/admin`, `/metrics`, or `/_next`, and requires a server restart after changes.
 
 Supported upstreams include GitHub releases/archives, `github.com/<owner>/<repo>/blob|raw/...`, Git smart HTTP services, `raw.githubusercontent.com` files, and gist raw files. `github_proxy_server_white_list`, `github_proxy_server_black_list`, and `github_proxy_server_pass_list` accept `owner`, `owner/repo`, or `*/repo` rules. A configured allow list must match, deny-list matches are rejected, and pass-list matches redirect directly to the upstream instead of proxying through the server. When `github_proxy_server_jsdelivr = true`, raw/blob files redirect to jsDelivr.
+
+GitHub redirects release and archive downloads to storage hosts such as `release-assets.githubusercontent.com` and `codeload.github.com`. The server follows those redirects and streams the file to the client, and the traffic shows up in Realtime traffic on the home page. `github_proxy_server_request_timeout_seconds` limits the wait for an upstream response or for the next piece of data, not the duration of a download.
 
 This is a public GitHub Proxy Server capability and is separate from http-tunnel self-upgrade. If the server host cannot reach GitHub directly, keep configuring `github_proxy` with an external GitHub proxy for self-upgrade downloads.
 

@@ -62,6 +62,8 @@ The server sets these security headers on its own pages, API responses, and erro
 
 Responses from tunneled apps are passed through without them, so each app controls its own CSP, framing, and permissions policies. An app that needs such protection must set the headers itself. The one exception is path routing without a domain: a `Referrer-Policy` that hides the path from the same origin is relaxed for same-origin requests only, because root-absolute links depend on it.
 
+The GitHub proxy is enabled by default and needs no login, so anyone can download from GitHub through the server. Limit it with `github_proxy_server_white_list` or set `github_proxy_server_enabled = false`. Its content is served on the admin console's origin, so it gets a `sandbox` Content Security Policy that blocks scripts, and cookies are neither sent to GitHub nor accepted from it.
+
 Admin and admin API responses include `Cache-Control: no-store, max-age=0`.
 
 When `public_scheme = "https"`, admin cookies are marked `Secure`.

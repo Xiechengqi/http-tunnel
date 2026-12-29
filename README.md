@@ -182,11 +182,11 @@ cargo test -p http-tunnel-server --test e2e_http \
 | 升级重启 | `release_repo`、`release_tag`、`github_proxy`、`auto_upgrade_enabled`、`systemd_unit` |
 | GitHub Proxy Server | `github_proxy_server_enabled`、`github_proxy_server_path_prefix`、`github_proxy_server_size_limit_bytes`、`github_proxy_server_request_timeout_seconds`、`github_proxy_server_jsdelivr`、`github_proxy_server_white_list`、`github_proxy_server_black_list`、`github_proxy_server_pass_list` |
 
-`github_proxy` 只用于 server 自升级下载时借用外部 GitHub 代理；`github_proxy_server_*` 是本 server 对外提供根域路径 GitHub 代理能力，默认关闭，开启后要求 server 自身能直连 GitHub。
+`github_proxy` 只用于 server 自升级下载时借用外部 GitHub 代理；`github_proxy_server_*` 是本 server 对外提供根域路径 GitHub 代理能力，默认开启，要求 server 自身能直连 GitHub。
 
 ### GitHub Proxy Server
 
-开启 `github_proxy_server_enabled = true` 后，server 会在根域路径上提供 GitHub 代理，默认入口是 `/gh`：
+`github_proxy_server_enabled` 默认为 `true`，server 会在根域路径上提供 GitHub 代理，默认入口是 `/gh`。该入口不需要登录，任何人都能使用；不需要时设为 `false`，或用 `github_proxy_server_white_list` 限制可访问的仓库。旧版本保存的 `server.toml` 里已写明 `false` 的，升级后仍保持关闭：
 
 ```text
 https://example.com/gh/https://github.com/owner/repo/releases/download/v1.0/app.tar.gz
@@ -197,6 +197,8 @@ https://example.com/gh/raw.githubusercontent.com/owner/repo/main/file.txt
 `/gh?q=https://github.com/...` 会重定向到规范的 `/gh/<target>` 路径。该能力只处理根域 `example.com` 或 `www.example.com` 请求；子域名上的 `/gh/...` 仍按普通 tunnel 代理转发，避免和业务隧道路由混淆。`github_proxy_server_path_prefix` 默认为 `/gh`，不能使用 `/api`、`/admin`、`/metrics`、`/_next` 等保留路径，修改后需要重启 server。
 
 支持的上游包括 GitHub release/archive、`github.com/<owner>/<repo>/blob|raw/...`、Git smart HTTP service、`raw.githubusercontent.com` 文件和 gist raw 文件。`github_proxy_server_white_list`、`github_proxy_server_black_list`、`github_proxy_server_pass_list` 使用 `owner`、`owner/repo` 或 `*/repo` 规则；白名单存在时必须命中，黑名单命中时拒绝，pass list 命中时直接重定向到上游而不经 server 代理。开启 `github_proxy_server_jsdelivr = true` 时，raw/blob 文件会重定向到 jsDelivr。
+
+GitHub 会把 release 和 archive 下载重定向到 `release-assets.githubusercontent.com`、`codeload.github.com` 等存储域名，server 会自行跟随并把内容传给客户端，流量计入首页的 Realtime traffic。`github_proxy_server_request_timeout_seconds` 限制的是等待上游响应或下一段数据的时间，不限制整个下载的时长。
 
 这项功能是对外提供 GitHub Proxy Server 能力，不参与 http-tunnel 自升级。若 server 所在环境无法直连 GitHub，需要继续通过 `github_proxy` 配置一个外部 GitHub 代理供自升级下载使用。
 

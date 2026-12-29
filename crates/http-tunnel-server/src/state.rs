@@ -27,6 +27,7 @@ pub struct AppState {
     pub github_proxy_route_prefix: String,
     pub github_proxy_client: reqwest::Client,
     pub github_proxy_active_streams: Arc<AtomicUsize>,
+    pub github_proxy_traffic: TunnelTrafficCounters,
     pub last_proxy_activity_unix_ms: Arc<AtomicU64>,
     pub started_at: SystemTime,
     next_stream_id: Arc<AtomicU64>,
@@ -217,10 +218,23 @@ impl AppState {
                 .build()
                 .expect("valid github proxy client"),
             github_proxy_active_streams: Arc::new(AtomicUsize::new(0)),
+            github_proxy_traffic: TunnelTrafficCounters::default(),
             last_proxy_activity_unix_ms: Arc::new(AtomicU64::new(unix_now_millis())),
             started_at: SystemTime::now(),
             next_stream_id: Arc::new(AtomicU64::new(1)),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_tests() -> Self {
+        let pool = SqlitePool::connect_lazy("sqlite::memory:").expect("lazy sqlite pool");
+        Self::new(
+            String::new(),
+            ServerConfig::default(),
+            pool,
+            None,
+            "/gh".to_string(),
+        )
     }
 
     pub fn next_stream_id(&self) -> u64 {
@@ -421,6 +435,7 @@ impl AppState {
         self.mark_proxy_activity();
         GithubProxyActivityGuard {
             active_streams: self.github_proxy_active_streams.clone(),
+            traffic: self.github_proxy_traffic.clone(),
             last_activity_unix_ms: self.last_proxy_activity_unix_ms.clone(),
         }
     }
@@ -553,7 +568,14 @@ pub fn effective_session_pool_policy(config: &ServerConfig) -> SessionPoolPolicy
 
 pub struct GithubProxyActivityGuard {
     active_streams: Arc<AtomicUsize>,
+    traffic: TunnelTrafficCounters,
     last_activity_unix_ms: Arc<AtomicU64>,
+}
+
+impl GithubProxyActivityGuard {
+    pub fn traffic(&self) -> &TunnelTrafficCounters {
+        &self.traffic
+    }
 }
 
 impl Drop for GithubProxyActivityGuard {

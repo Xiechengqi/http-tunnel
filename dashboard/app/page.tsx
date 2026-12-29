@@ -554,7 +554,7 @@ function RealtimeTrafficPanel() {
         </div>
         <div className="grid gap-2">
           <div className="flex flex-wrap items-center justify-between gap-1 text-xs text-muted-foreground">
-            <span>Top tunnels</span>
+            <span>Top traffic</span>
             <span>
               {formatNumber(snapshot?.active_sessions || 0)} sessions / {formatNumber(snapshot?.active_streams || 0)} streams
             </span>
@@ -883,7 +883,16 @@ function networkTunnelRates(previous: NetworkSnapshot | null, next: NetworkSnaps
   const elapsedSeconds = previous
     ? Math.max((next.generated_at_unix_ms - previous.generated_at_unix_ms) / 1000, 1)
     : 1;
-  return next.tunnels.map((tunnel) => {
+  const proxyIn = previous ? bytesPerSecond(previous.github_proxy.bytes_in, next.github_proxy.bytes_in, elapsedSeconds) : 0;
+  const proxyOut = previous ? bytesPerSecond(previous.github_proxy.bytes_out, next.github_proxy.bytes_out, elapsedSeconds) : 0;
+  const githubProxy: NetworkTunnelRate = {
+    subdomain: "GitHub proxy",
+    connected: next.github_proxy.active_streams > 0,
+    inBytesPerSecond: proxyIn,
+    outBytesPerSecond: proxyOut,
+    totalBytesPerSecond: proxyIn + proxyOut,
+  };
+  const tunnels = next.tunnels.map((tunnel) => {
     const previousTunnel = previousTunnels.get(tunnel.subdomain);
     const inBytesPerSecond = previousTunnel ? tunnelBytesPerSecond(previousTunnel, tunnel, "bytes_in", elapsedSeconds) : 0;
     const outBytesPerSecond = previousTunnel ? tunnelBytesPerSecond(previousTunnel, tunnel, "bytes_out", elapsedSeconds) : 0;
@@ -895,6 +904,7 @@ function networkTunnelRates(previous: NetworkSnapshot | null, next: NetworkSnaps
       totalBytesPerSecond: inBytesPerSecond + outBytesPerSecond,
     };
   });
+  return [githubProxy, ...tunnels];
 }
 
 function tunnelBytesPerSecond(

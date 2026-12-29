@@ -121,7 +121,7 @@ impl Default for ServerConfig {
             release_repo: "Xiechengqi/http-tunnel".to_string(),
             release_tag: "latest".to_string(),
             github_proxy: String::new(),
-            github_proxy_server_enabled: false,
+            github_proxy_server_enabled: true,
             github_proxy_server_path_prefix: "/gh".to_string(),
             github_proxy_server_size_limit_bytes: 1024 * 1024 * 1024 * 999,
             github_proxy_server_jsdelivr: false,

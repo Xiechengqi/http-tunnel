@@ -68,6 +68,10 @@ async fn add_security_headers(req: Request<Body>, next: Next) -> Response {
     {
         return response;
     }
+    let github_content = response
+        .extensions()
+        .get::<routes::GithubProxyResponse>()
+        .is_some();
     let headers = response.headers_mut();
     headers.insert(
         "x-content-type-options",
@@ -85,9 +89,13 @@ async fn add_security_headers(req: Request<Body>, next: Next) -> Response {
     );
     headers.insert(
         header::CONTENT_SECURITY_POLICY,
-        HeaderValue::from_static(
-            "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:",
-        ),
+        HeaderValue::from_static(if github_content {
+            // Same policy as raw.githubusercontent.com: anyone can publish an SVG
+            // there, and its scripts must not run on the admin console's origin.
+            "default-src 'none'; style-src 'unsafe-inline'; sandbox"
+        } else {
+            "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:"
+        }),
     );
     if path == "/admin" || path.starts_with("/admin/") || path.starts_with("/api/admin/") {
         headers.insert(
@@ -375,5 +383,45 @@ async fn cancel_pending_streams_for_session(
                 reason.as_bytes().to_vec(),
             ))
             .await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::routing::get;
+
+    #[tokio::test]
+    async fn proxied_github_content_is_sandboxed() {
+        let app = Router::new()
+            .route("/page", get(|| async { "page" }))
+            .route(
+                "/gh",
+                get(|| async {
+                    let mut response = Response::new(Body::from("<svg/>"));
+                    response
+                        .extensions_mut()
+                        .insert(routes::GithubProxyResponse);
+                    response
+                }),
+            )
+            .layer(middleware::from_fn(add_security_headers));
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await });
+
+        let policy = |path: &'static str| async move {
+            reqwest::get(format!("http://{addr}{path}"))
+                .await
+                .unwrap()
+                .headers()["content-security-policy"]
+                .to_str()
+                .unwrap()
+                .to_string()
+        };
+        let proxied = policy("/gh").await;
+        assert!(proxied.contains("sandbox"));
+        assert!(!proxied.contains("script-src"));
+        assert!(!policy("/page").await.contains("sandbox"));
     }
 }

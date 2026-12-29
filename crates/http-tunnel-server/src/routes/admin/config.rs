@@ -932,7 +932,7 @@ pub(crate) fn config_schema_entries() -> Vec<ConfigFieldSchema> {
             "HTTP_TUNNEL_GITHUB_PROXY_SERVER_ENABLED",
             false,
             false,
-            "false",
+            "true",
             "Expose this server as a public GitHub download proxy; requires direct GitHub access from the server.",
         ),
         schema(
@@ -996,7 +996,7 @@ pub(crate) fn config_schema_entries() -> Vec<ConfigFieldSchema> {
             false,
             false,
             "300",
-            "Per-request upstream timeout for the public GitHub proxy.",
+            "Seconds the public GitHub proxy waits for an upstream response, or for more data during a download.",
         ),
         schema(
             "auto_upgrade_enabled",
@@ -1362,6 +1362,7 @@ mod tests {
             .expect("github proxy server enabled schema");
         assert_eq!(github_proxy_server_enabled.category, "GitHub Proxy Server");
         assert_eq!(github_proxy_server_enabled.value_type, "bool");
+        assert_eq!(github_proxy_server_enabled.default, "true");
         assert!(github_proxy_server_enabled.hot_reloadable);
 
         let github_proxy_server_path_prefix = schema

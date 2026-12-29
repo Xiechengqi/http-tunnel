@@ -199,16 +199,8 @@ async fn github_proxy_server_root_entry_and_subdomain_routing_are_separate() {
     std::fs::create_dir_all(&test_dir).unwrap();
 
     let _target = start_target(target_port).await;
-    let server = TestServer::start_with_env(
-        &workspace,
-        &test_dir,
-        server_port,
-        &[(
-            "HTTP_TUNNEL_GITHUB_PROXY_SERVER_ENABLED",
-            "true".to_string(),
-        )],
-    )
-    .await;
+    // The GitHub proxy is enabled by default.
+    let server = TestServer::start(&workspace, &test_dir, server_port).await;
     server.setup().await;
 
     let no_redirect_http = reqwest::Client::builder()
